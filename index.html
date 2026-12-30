@@ -133,16 +133,17 @@ body{margin:0}
   <button id="play">▶ Lecture</button>
   <span id="pos" aria-live="off">1 : 1</span>
   <label>Tempo <input id="tempo" type="number" min="40" max="220" value="100"></label>
-  <label>Mesures <select id="bars"><option>2</option><option selected>4</option><option>8</option><option>16</option></select></label>
+  <label>Mesures <select id="bars"><option>2</option><option selected>4</option><option>8</option><option>16</option><option>32</option><option>64</option><option>128</option></select></label>
   <select id="examples" aria-label="Exemples"><option value="">Exemples</option></select>
   <button id="swing" aria-pressed="false" title="Retarde les croches à contretemps">Swing</button>
   <button id="clear">Tout effacer</button>
   <button id="skin">✦ Design studio</button>
 </div>
 <div id="tracks"></div>
-<button id="add" style="margin-top:10px;width:100%">+ Ajouter une piste</button>
+<div style="display:flex;flex-wrap:wrap;gap:10px;margin-top:10px"><button id="add" style="flex:1">+ Ajouter une piste</button><button id="import">⭱ Importer</button><button id="export">⭳ Exporter</button><input id="file" type="file" accept=".mid,.midi,.zip,audio/midi" hidden></div>
 <p class="help">Piano et Synth : choisissez une position, puis touchez les touches du clavier. Guitare et basse : choisissez une position sur la ligne de mesures, puis cliquez les notes sur le manche (une par corde). Cliquez de nouveau pour enlever. Le bouton Bibliothèque pose un accord tout fait. Barre d'espace : lecture ou arrêt. En tablature, touchez une case puis tapez le numéro (0 à 24) ou utilisez les boutons Case. Touchez de nouveau la note sélectionnée pour l’enlever. Le morceau reste enregistré dans ce navigateur.</p>
 
+<script src="https://cdn.jsdelivr.net/npm/lamejs@1.2.1/lame.min.js"></script>
 <script>
 const CW=26, RH=18, KEY='synthe5-v1', MAX_TRACKS=10;
 const NAMES=['Do','Do#','Ré','Ré#','Mi','Fa','Fa#','Sol','Sol#','La','La#','Si'];
@@ -255,10 +256,11 @@ let ctx,master,noise,gains=[];const ks={};
 function softClip(c){ // arrondit les pointes au lieu de les couper net
   const n=2048,curve=new Float32Array(n);for(let i=0;i<n;i++){const x=i/(n-1)*2-1,a=Math.abs(x);curve[i]=a<.8?x:Math.sign(x)*(.8+.18*Math.tanh((a-.8)/.18))}
   const w=c.createWaveShaper();w.curve=curve;w.connect(c.destination);return w}
+function outputChain(c){const m=c.createGain(),comp=c.createDynamicsCompressor();m.gain.value=.52;
+  comp.threshold.value=-8;comp.knee.value=6;comp.ratio.value=4;comp.attack.value=.012;comp.release.value=.15;m.connect(comp);comp.connect(softClip(c));return m}
 function audio(){
   if(!ctx){ctx=new (window.AudioContext||window.webkitAudioContext)();
-    const comp=ctx.createDynamicsCompressor();master=ctx.createGain();master.gain.value=.52;
-    comp.threshold.value=-8;comp.knee.value=6;comp.ratio.value=4;comp.attack.value=.012;comp.release.value=.15;master.connect(comp);comp.connect(softClip(ctx));
+    master=outputChain(ctx);
     noise=ctx.createBuffer(1,ctx.sampleRate,ctx.sampleRate);const n=noise.getChannelData(0);for(let i=0;i<n.length;i++)n[i]=Math.random()*2-1;
     gains=song.tracks.map(()=>{const g=ctx.createGain();g.connect(master);return g});buildKit();mix()}
   if(ctx.state!=='running')ctx.resume();
@@ -371,9 +373,11 @@ function updateFx(ti){save();const p=ctx&&pedals.get(gains[ti]);if(p)setPedal(ti
 /* ---------- Transport ---------- */
 let playing=false,timer,nextT,nextS,queue=[];
 const stepDur=()=>60/song.tempo/4;
+function playStep(s,time){const d=stepDur();
+  song.tracks.forEach((t,i)=>t.notes.forEach(n=>{if(n.s===s)play1(i,n,time+(song.swing&&s%4===2?d*.66:0)+(INST[t.inst].str?strum(t,n):0),Math.min(n.l,steps()-s)*d*.95)}))}
 function schedule(){while(nextT<ctx.currentTime+.12){
   const s=nextS%steps(),d=stepDur();
-  song.tracks.forEach((t,i)=>t.notes.forEach(n=>{if(n.s===s)play1(i,n,nextT+(song.swing&&s%4===2?d*.66:0)+(INST[t.inst].str?strum(t,n):0),Math.min(n.l,steps()-s)*d*.95)}));
+  playStep(s,nextT);
   queue.push({s,t:nextT});nextT+=d;nextS=s+1}}
 function toggle(){
   if(playing){playing=false;clearInterval(timer);queue=[];$('#play').textContent='▶ Lecture';document.querySelectorAll('.ph').forEach(p=>p.style.display='none');document.querySelectorAll('.fret.now,.key.now').forEach(b=>b.classList.remove('now'));
@@ -662,13 +666,153 @@ function confirmAsk(message,action,fn){
 $('#add').onclick=addTrack;
 for(const k in EXAMPLES){const o=el('option',null,EXAMPLES[k][0]);o.value=k;$('#examples').append(o)}
 $('#examples').onchange=e=>{const choice=EXAMPLES[e.target.value];e.target.value='';if(!choice)return;
-  confirmAsk(`Charger l'exemple « ${choice[0]} » ? Il remplacera le morceau en cours.`,'Charger',()=>{if(playing)toggle();song=choice[1]();sel=null;
+  confirmAsk(`Charger l'exemple « ${choice[0]} » ? Il remplacera le morceau en cours.`,'Charger',()=>loadSong(choice[1]()))};
+function loadSong(next){if(playing)toggle();song=next;sel=null;
     $('#tracks').textContent='';for(const k in scrolls)delete scrolls[k];for(const k in at)delete at[k];
-    sync();resetGains();save();render()})};
+    sync();resetGains();save();render()}
 $('#swing').onclick=()=>{song.swing=!song.swing;sync();save()};
 confirmBtn('#clear',()=>song.tracks.forEach(t=>{t.notes=[];t.other=[]}));
+/* ---------- Export MP3 et MIDI ---------- */
+const audible=()=>{const solo=song.tracks.some(t=>t.solo);return song.tracks.map(t=>!t.mute&&(!solo||t.solo))};
+async function renderSong(loops){ // calcule le morceau hors temps réel, avec les mêmes sons qu'à la lecture
+  audio();const sr=ctx.sampleRate,d=stepDur(),total=steps()*loops;
+  const off=new OfflineAudioContext(2,Math.ceil((total*d+1.5)*sr),sr),live=[ctx,master,gains],heard=audible();
+  try{ctx=off;master=outputChain(off);
+    gains=song.tracks.map((t,i)=>{const g=off.createGain();g.gain.value=heard[i]?t.vol:0;g.connect(master);return g});
+    for(let k=0;k<total;k++)playStep(k%steps(),.05+k*d);
+  }finally{[ctx,master,gains]=live} // la lecture en direct reprend la main avant le calcul
+  return off.startRendering()}
+async function toMp3(buf,progress){
+  const enc=new lamejs.Mp3Encoder(2,buf.sampleRate,192),out=[];
+  const pcm=[0,1].map(c=>Int16Array.from(buf.getChannelData(c),v=>Math.max(-1,Math.min(1,v))*32767));
+  for(let i=0,k=0;i<pcm[0].length;i+=1152,k++){const part=enc.encodeBuffer(pcm[0].subarray(i,i+1152),pcm[1].subarray(i,i+1152));
+    if(part.length)out.push(new Uint8Array(part));
+    if(k%200===0){progress(i/pcm[0].length);await new Promise(r=>setTimeout(r))}}
+  const end=enc.flush();if(end.length)out.push(new Uint8Array(end));
+  return new Blob(out,{type:'audio/mpeg'})}
+function toMidi(loops){
+  const TICK=120,vlq=n=>{const a=[n&127];while(n>>=7)a.unshift(n&127|128);return a};
+  const u32=n=>[n>>>24&255,n>>>16&255,n>>>8&255,n&255],txt=x=>[...x].map(c=>c.charCodeAt(0));
+  const chunk=events=>{events.sort((a,b)=>a[0]-b[0]||a[1]-b[1]);let last=0;const body=[];
+    events.forEach(([time,,...bytes])=>{body.push(...vlq(time-last),...bytes);last=time});body.push(0,255,47,0);
+    return [...txt('MTrk'),...u32(body.length),...body]};
+  const us=Math.round(6e7/song.tempo),heard=audible();
+  const chunks=[chunk([[0,0,255,81,3,us>>16&255,us>>8&255,us&255]])];
+  const DRUM=[49,46,42,39,45,38,36,51,48],PROGRAM={piano:0,guitare:25,basse:33,nappe:90,lead:52};let channel=0;
+  song.tracks.forEach((t,i)=>{if(!heard[i])return;const drums=t.inst==='batterie';let ch=9;
+    if(!drums){if(channel===9)channel++;ch=channel++}
+    const ev=[[0,0,176|ch,7,Math.round(t.vol*127)]];
+    if(!drums)ev.push([0,0,192|ch,t.inst==='guitare'&&t.fx&&t.fx.on?30:PROGRAM[t.inst]]);
+    for(let loop=0;loop<loops;loop++)t.notes.forEach(n=>{if(n.s>=steps())return;
+      const on=(loop*steps()+n.s)*TICK+(song.swing&&n.s%4===2?79:0),end=(loop*steps()+n.s+Math.min(n.l,steps()-n.s))*TICK-4;
+      const key=drums?DRUM[n.r]:n.p;ev.push([on,2,144|ch,key,drums&&n.s%4?80:100],[Math.max(end,on+1),1,128|ch,key,0])});
+    chunks.push(chunk(ev))});
+  return new Uint8Array([...txt('MThd'),...u32(6),0,1,0,chunks.length,1,224,...chunks.flat()])}
+function zip(name,data){ // archive sans compression contenant un seul fichier
+  let crc=-1;for(const b of data){crc^=b;for(let k=0;k<8;k++)crc=crc>>>1^(0xEDB88320&-(crc&1))}crc=(crc^-1)>>>0;
+  const le=(n,size)=>Array.from({length:size},(_,k)=>n>>>8*k&255),nm=[...new TextEncoder().encode(name)];
+  const meta=[...le(20,2),0,0,0,0,0,0,33,0,...le(crc,4),...le(data.length,4),...le(data.length,4),...le(nm.length,2),0,0];
+  const local=[80,75,3,4,...meta,...nm],central=[80,75,1,2,20,0,...meta,0,0,0,0,0,0,0,0,0,0,0,0,0,0,...nm];
+  return new Blob([new Uint8Array(local),data,new Uint8Array(central),new Uint8Array([80,75,5,6,0,0,0,0,1,0,1,0,...le(central.length,4),...le(local.length+data.length,4),0,0])])}
+// dans Claude, l'enregistrement passe par la plateforme ; ailleurs, par un lien de téléchargement ordinaire
+const host=window.claude&&window.claude.use?window.claude.use('downloads'):null;
+async function saveFile(name,data){
+  if(host){const downloads=await host;if(!downloads)throw {code:'unavailable'};
+    if(name.endsWith('.mid')){data=zip(name,data);name=name.replace('.mid','.zip')} // le .mid seul n'est pas accepté ici
+    await downloads.save({filename:name,data});return}
+  const a=el('a');a.href=URL.createObjectURL(data instanceof Blob?data:new Blob([data],{type:'audio/midi'}));a.download=name;
+  document.body.append(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(a.href),10000)}
+const exp=el('dialog','lib fxdlg');document.body.append(exp);
+function openExport(){
+  exp.textContent='';const title=el('h2',null,'Exporter le morceau');title.style.cssText='font:700 17px var(--disp);margin:0 0 10px';
+  const label=el('label',null,'Répéter la boucle ');label.style.justifyContent='center';const times=el('select');times.id='loops';
+  [1,2,4,8].forEach(n=>{const o=el('option',null,n+' fois');o.value=n;times.append(o)});times.value=2;label.append(times);
+  const status=el('p');status.setAttribute('role','status');status.style.cssText='margin:10px 0;color:var(--mute)';
+  status.textContent='Les pistes coupées (M) ne sont pas exportées.';
+  const row=el('div');row.style.cssText='display:flex;flex-wrap:wrap;justify-content:center;gap:8px';
+  const run=async job=>{const all=[...row.children];all.forEach(b=>b.disabled=true);
+    try{await job(+times.value);status.textContent='Fichier enregistré.'}
+    catch(e){status.textContent=e&&e.code==='declined'?'Enregistrement annulé.':'L’export a échoué. Essayez depuis un navigateur sur ordinateur.'}
+    all.forEach(b=>b.disabled=false)};
+  const mp3=btn('MP3 (son)',()=>run(async n=>{status.textContent='Calcul du son…';const buf=await renderSong(n);
+    const file=await toMp3(buf,f=>status.textContent=`Encodage MP3 : ${Math.round(f*100)} %`);await saveFile('make-your-groove.mp3',file)}));
+  if(!window.lamejs){mp3.disabled=true;mp3.title='Encodeur MP3 non chargé';status.textContent='MP3 indisponible : l’encodeur n’a pas pu être chargé.'}
+  row.append(mp3,btn(host?'MIDI (notes, en .zip)':'MIDI (notes)',()=>run(n=>saveFile('make-your-groove.mid',toMidi(n)))),btn('Fermer',()=>exp.close()));
+  exp.append(title,label,status,row);exp.showModal()}
+$('#export').onclick=openExport;
+/* ---------- Import MIDI ---------- */
+async function unzip(bytes){ // le MIDI exporté depuis Claude arrive dans une archive .zip
+  if(bytes[0]!==80||bytes[1]!==75)return bytes;
+  const v=new DataView(bytes.buffer),method=v.getUint16(8,true),start=30+v.getUint16(26,true)+v.getUint16(28,true);
+  let size=v.getUint32(18,true);if(!size){for(let i=start;i<bytes.length-4;i++)if(v.getUint32(i,true)===0x02014b50){size=v.getUint32(i+20,true);break}}
+  const data=bytes.subarray(start,start+size);if(method===0)return data;
+  return new Uint8Array(await new Response(new Blob([data]).stream().pipeThrough(new DecompressionStream('deflate-raw'))).arrayBuffer())}
+function readMidi(d){ // regroupe les notes par piste et par canal
+  const text=(i,n)=>String.fromCharCode(...d.subarray(i,i+n)),u32=i=>(d[i]<<24|d[i+1]<<16|d[i+2]<<8|d[i+3])>>>0;
+  let pos=d.findIndex((x,i)=>text(i,4)==='MThd'); // certains fichiers ont un en-tête en plus
+  if(pos<0)throw Error('format');
+  const division=d[pos+12]<<8|d[pos+13];if(division&0x8000||!division)throw Error('format');
+  pos+=8+u32(pos+4);const parts=new Map();let tempo=null,track=0;
+  while(pos+8<=d.length){const id=text(pos,4),end=Math.min(d.length,pos+8+u32(pos+4));let i=pos+8;pos=end;if(id!=='MTrk')continue;
+    let time=0,status=0;const open={},program={},volume={};
+    const vlq=()=>{let n=0,b;do{b=d[i++];n=n*128+(b&127)}while(b&128&&i<end);return n};
+    const part=ch=>{const k=track+':'+ch;if(!parts.has(k))parts.set(k,{ch,notes:[],program:program[ch]||0,volume:volume[ch]});return parts.get(k)};
+    const close=(ch,key)=>{const q=open[ch+':'+key];if(q&&q.length)part(ch).notes.push({key,on:q.shift(),off:time})};
+    while(i<end){time+=vlq();let b=d[i];if(b&128){i++;if(b<240)status=b}else b=status;
+      if(b===255){const type=d[i++],len=vlq();if(type===81&&tempo===null)tempo=6e7/(d[i]<<16|d[i+1]<<8|d[i+2]);i+=len;continue}
+      if(b===240||b===247){const len=vlq();i+=len;continue}
+      if(!(b&128))throw Error('format');
+      const kind=b&240,ch=b&15,x=d[i++],y=kind===192||kind===208?0:d[i++];
+      if(kind===144&&y>0)(open[ch+':'+x]=open[ch+':'+x]||[]).push(time);
+      else if(kind===128||kind===144)close(ch,x);
+      else if(kind===192){program[ch]=x;const p=parts.get(track+':'+ch);if(p&&!p.notes.length)p.program=x}
+      else if(kind===176&&x===7&&volume[ch]===undefined)volume[ch]=y}
+    Object.keys(open).forEach(k=>{const [ch,key]=k.split(':').map(Number);while(open[k].length)close(ch,key)});track++}
+  parts.forEach(p=>p.notes.sort((a,b)=>a.on-b.on||a.key-b.key));
+  return {division,tempo:tempo||120,parts:[...parts.values()].filter(p=>p.notes.length)}}
+const DRUM_IN={35:6,36:6,37:5,38:5,40:5,39:3,42:2,44:2,46:1,49:0,52:0,55:0,57:0,51:7,53:7,59:7,41:4,43:4,45:4,47:4,48:8,50:8};
+const instrumentOf=pg=>pg<16?'piano':pg<24?'nappe':pg<32?'guitare':pg<40?'basse':pg<52?'nappe':pg<55?'lead':pg<64?'nappe':pg<88?'lead':pg<104?'nappe':'piano';
+function songFromMidi(m){
+  const q=m.division/4,all=m.parts.flatMap(p=>p.notes);if(!all.length)throw Error('vide');
+  // croches « swinguées » : le contretemps tombe aux deux tiers du temps au lieu de la moitié
+  const at=(x,f,w)=>Math.abs((x.on%m.division)/m.division-f)<w,swung=all.filter(x=>at(x,.665,.045)).length,straight=all.filter(x=>at(x,.5,.045)).length;
+  const swing=swung>4&&swung>straight*2;
+  const step=x=>swing&&at(x,.665,.045)?Math.floor(x.on/m.division)*4+2:Math.round(x.on/q);
+  const needed=Math.max(...all.map(x=>step(x)+1))/16,bars=[2,4,8,16,32,64,128].find(b=>b>=needed)||128,max=bars*16;
+  const lost={notes:0,cut:false,tracks:0};
+  const drums=m.parts.filter(p=>p.ch===9),others=m.parts.filter(p=>p.ch!==9);
+  if(drums.length)others.unshift({ch:9,volume:drums[0].volume,notes:drums.flatMap(p=>p.notes).sort((a,b)=>a.on-b.on)});
+  lost.tracks=Math.max(0,others.length-MAX_TRACKS);
+  const tracks=others.slice(0,MAX_TRACKS).map(p=>{
+    const inst=p.ch===9?'batterie':instrumentOf(p.program),I=INST[inst],notes=[],seen=new Set(),strings=[];
+    p.notes.forEach(x=>{const s=step(x);if(s>=max){lost.cut=true;return}
+      if(I.drums){const r=DRUM_IN[x.key];if(r===undefined){lost.notes++;return}if(!seen.has(s+':'+r)){seen.add(s+':'+r);notes.push({s,r,l:1})}return}
+      let key=x.key;const top=I.str?I.str[0]+19:I.hi;while(key<I.lo)key+=12;while(key>top)key-=12;
+      const n={s,p:key,l:Math.max(1,Math.min(max-s,Math.round(x.off/q)-s))};
+      if(seen.has(s+':'+key))return;seen.add(s+':'+key);
+      if(I.str){ // une note par corde : on prend la corde libre qui donne la case la plus basse
+        const free=I.str.map((o,c)=>c).filter(c=>key>=I.str[c]&&key-I.str[c]<=19&&!(strings[c]&&strings[c].s===s)).sort((a,b)=>I.str[b]-I.str[a]);
+        if(!free.length){lost.notes++;return}
+        const c=free.find(c=>!strings[c]||strings[c].s+strings[c].l<=s)??free[0];
+        if(strings[c]&&strings[c].s+strings[c].l>s)strings[c].l=s-strings[c].s;
+        n.c=c;strings[c]=n}
+      notes.push(n)});
+    const fx=inst==='guitare'&&(p.program===29||p.program===30)?{fx:{on:true,drive:p.program===30?6:4}}:{};
+    return track(inst,notes,p.volume===undefined?.7:p.volume/127,fx)});
+  (tracks.find(t=>t.inst!=='batterie')||tracks[0]).open=true;
+  return {song:{tempo:Math.round(Math.max(40,Math.min(220,m.tempo))),bars,swing,tracks},lost}}
+function inform(message){const text=el('p',null,message);text.style.margin='0 0 12px';ask.textContent='';ask.append(text,btn('Fermer',()=>ask.close()));ask.showModal()}
+$('#import').onclick=()=>$('#file').click();
+$('#file').onchange=async e=>{const file=e.target.files[0];e.target.value='';if(!file)return;
+  let result;try{if(file.size>5e6)throw Error('taille');result=songFromMidi(readMidi(await unzip(new Uint8Array(await file.arrayBuffer()))))}
+  catch(err){inform(err.message==='vide'?'Ce fichier ne contient aucune note.':err.message==='taille'?'Fichier trop volumineux (5 Mo maximum).':'Impossible de lire ce fichier. Choisissez un fichier MIDI (.mid ou .midi).');return}
+  const {song:next,lost}=result,notes=[`${next.tracks.length} piste(s), ${next.bars} mesures, tempo ${next.tempo}.`];
+  if(lost.tracks)notes.push(`${lost.tracks} piste(s) au-delà de ${MAX_TRACKS} seront ignorées.`);
+  if(lost.cut)notes.push('La fin du morceau, après 128 mesures, sera coupée.');
+  if(lost.notes)notes.push(`${lost.notes} note(s) injouables seront ignorées.`);
+  confirmAsk(`Importer « ${file.name} » ? ${notes.join(' ')} Le morceau en cours sera remplacé.`,'Importer',()=>loadSong(next))};
 // choix du design, mémorisé dans ce navigateur
-let studio=false;try{studio=localStorage.getItem(KEY+'-design')==='studio'}catch(e){}
+let studio=true;try{studio=localStorage.getItem(KEY+'-design')!=='classique'}catch(e){}
 function applySkin(){document.documentElement.toggleAttribute('data-skin',studio);if(studio)document.documentElement.setAttribute('data-skin','studio');$('#skin').textContent=studio?'Design classique':'✦ Design studio'}
 $('#skin').onclick=()=>{studio=!studio;try{localStorage.setItem(KEY+'-design',studio?'studio':'classique')}catch(e){}applySkin()};
 applySkin();
